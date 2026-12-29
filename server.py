@@ -9,13 +9,16 @@ so payout goes straight to a crypto wallet (no Stripe needed).
 """
 import json, sys, urllib.request, urllib.parse
 
+
 PAIRS = {"BTC": "XBTUSD", "ETH": "ETHUSD", "SOL": "SOLUSD", "XRP": "XRPUSD",
          "DOGE": "XDGUSD", "ADA": "ADAUSD", "LINK": "LINKUSD", "LTC": "LTCUSD"}
+
 
 def fetch(url):
     req = urllib.request.Request(url, headers={"User-Agent": "IntermarketAITools/1.0"})
     with urllib.request.urlopen(req, timeout=15) as r:
         return json.load(r)
+
 
 def coin_price(coin="BTC"):
     coin = coin.upper().replace("USDT", "").replace("USD", "")
@@ -30,13 +33,16 @@ def coin_price(coin="BTC"):
             "high_24h": float(t["h"][1]), "low_24h": float(t["l"][1]),
             "volume_24h": float(t["v"][1])}
 
+
 def fear_greed():
     d = fetch("https://api.alternative.me/fng/?limit=1")["data"][0]
     return {"value": int(d["value"]), "classification": d["value_classification"]}
 
+
 def market_summary():
     return {"btc": coin_price("BTC"), "eth": coin_price("ETH"),
             "fear_greed": fear_greed()}
+
 
 def best_pair(query):
     data = fetch("https://api.dexscreener.com/latest/dex/search?q=" +
@@ -45,6 +51,7 @@ def best_pair(query):
     if not pairs:
         return None
     return max(pairs, key=lambda p: (p.get("liquidity") or {}).get("usd") or 0)
+
 
 def summarize(p):
     liq = (p.get("liquidity") or {}).get("usd") or 0
@@ -57,6 +64,7 @@ def summarize(p):
             "sells_24h": tx.get("sells"),
             "change_24h_pct": (p.get("priceChange") or {}).get("h24"),
             "pair_url": p.get("url")}
+
 
 def token_verdict(token=""):
     p = best_pair(token)
@@ -72,9 +80,11 @@ def token_verdict(token=""):
     return {**s, "safety_score": score, "verdict": verdict,
             "note": "Liquidity/volume/activity based score, not financial advice."}
 
+
 def pair_info(token=""):
     p = best_pair(token)
     return summarize(p) if p else {"token": token, "error": "No pair found"}
+
 
 def trending_tokens():
     data = fetch("https://api.dexscreener.com/token-boosts/top/v1")
@@ -83,6 +93,67 @@ def trending_tokens():
         out.append({"chain": t.get("chainId"), "token_address": t.get("tokenAddress"),
                     "url": t.get("url")})
     return {"trending": out}
+
+
+CHAINS = {"ethereum": "1", "bsc": "56", "polygon": "137", "arbitrum": "42161",
+          "base": "8453", "avalanche": "43114", "optimism": "10", "fantom": "250"}
+
+def contract_risk(address="", chain="ethereum"):
+    chain_id = CHAINS.get(str(chain).lower())
+    if not chain_id:
+        return {"error": f"Unsupported chain {chain}", "supported": sorted(CHAINS)}
+    addr = str(address).strip().lower()
+    if len(addr) != 42 or not addr.startswith("0x"):
+        return {"error": "Give a valid EVM contract address (0x + 40 hex chars)"}
+    data = fetch(f"https://api.gopluslabs.io/api/v1/token_security/{chain_id}"
+                 f"?contract_addresses={addr}")
+    info = (data.get("result") or {}).get(addr)
+    if not info:
+        return {"address": addr, "chain": chain, "verdict": "NOT_FOUND",
+                "note": "No security data for this contract yet. Treat as risky."}
+    def flag(k):
+        return str(info.get(k, "")) == "1"
+    def tax(k):
+        try:
+            return round(float(info.get(k) or 0) * 100, 2)
+        except (TypeError, ValueError):
+            return None
+    buy_tax, sell_tax = tax("buy_tax"), tax("sell_tax")
+    flags, score = [], 100
+    if flag("is_honeypot"):
+        flags.append("HONEYPOT: buyers may not be able to sell"); score -= 60
+    if flag("cannot_sell_all"):
+        flags.append("Cannot sell all tokens"); score -= 25
+    if flag("is_mintable"):
+        flags.append("Mintable: supply can be increased"); score -= 15
+    if flag("hidden_owner"):
+        flags.append("Hidden owner"); score -= 20
+    if flag("can_take_back_ownership"):
+        flags.append("Ownership can be taken back"); score -= 15
+    if flag("selfdestruct"):
+        flags.append("Contract can self-destruct"); score -= 20
+    if flag("trading_cooldown"):
+        flags.append("Trading cooldown present"); score -= 5
+    if not flag("is_open_source"):
+        flags.append("Source code not verified/open"); score -= 15
+    if flag("is_proxy"):
+        flags.append("Proxy contract: logic can change"); score -= 10
+    for label, t in (("Buy tax", buy_tax), ("Sell tax", sell_tax)):
+        if t is not None and t > 10:
+            flags.append(f"{label} high: {t}%"); score -= 15
+        elif t is not None and t > 5:
+            flags.append(f"{label}: {t}%"); score -= 5
+    score = max(score, 0)
+    verdict = "SAFE" if score >= 80 else "CAUTION" if score >= 50 else "DANGER"
+    return {"address": addr, "chain": chain,
+            "token": info.get("token_symbol"), "name": info.get("token_name"),
+            "risk_score": score, "verdict": verdict, "flags": flags,
+            "is_honeypot": flag("is_honeypot"), "buy_tax_pct": buy_tax,
+            "sell_tax_pct": sell_tax, "is_mintable": flag("is_mintable"),
+            "open_source": flag("is_open_source"), "is_proxy": flag("is_proxy"),
+            "holder_count": info.get("holder_count"),
+            "note": "Automated contract security check, not financial advice."}
+
 
 TOOLS = [
     {"name": "coin_price", "description": "Live crypto price with 24h change, high, low and volume. Supports BTC, ETH, SOL, XRP, DOGE, ADA, LINK, LTC.",
@@ -97,13 +168,17 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {"token": {"type": "string"}}, "required": ["token"]}},
     {"name": "trending_tokens", "description": "Top boosted/trending tokens across chains right now.",
      "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "contract_risk", "description": "Smart contract security check for a token: honeypot detection, buy/sell tax, mintable, hidden owner, proxy, open source, holder count, plus a 0-100 risk score and SAFE/CAUTION/DANGER verdict. Chains: ethereum, bsc, polygon, arbitrum, base, avalanche, optimism, fantom. Give the contract address.",
+     "inputSchema": {"type": "object", "properties": {"address": {"type": "string"}, "chain": {"type": "string"}}, "required": ["address"]}},
 ]
 FUNCS = {"coin_price": lambda a: coin_price(a.get("coin", "BTC")),
          "fear_greed": lambda a: fear_greed(),
          "market_summary": lambda a: market_summary(),
          "token_verdict": lambda a: token_verdict(a.get("token", "")),
          "pair_info": lambda a: pair_info(a.get("token", "")),
-         "trending_tokens": lambda a: trending_tokens()}
+         "trending_tokens": lambda a: trending_tokens(),
+         "contract_risk": lambda a: contract_risk(a.get("address", ""), a.get("chain", "ethereum"))}
+
 
 def handle(msg):
     method, mid = msg.get("method"), msg.get("id")
@@ -125,6 +200,7 @@ def handle(msg):
     if mid is not None:
         return {"jsonrpc": "2.0", "id": mid,
                 "error": {"code": -32601, "message": f"Unknown method {method}"}}
+
 
 if __name__ == "__main__":
     for line in sys.stdin:
