@@ -9,16 +9,13 @@ so payout goes straight to a crypto wallet (no Stripe needed).
 """
 import json, sys, urllib.request, urllib.parse
 
-
 PAIRS = {"BTC": "XBTUSD", "ETH": "ETHUSD", "SOL": "SOLUSD", "XRP": "XRPUSD",
          "DOGE": "XDGUSD", "ADA": "ADAUSD", "LINK": "LINKUSD", "LTC": "LTCUSD"}
-
 
 def fetch(url):
     req = urllib.request.Request(url, headers={"User-Agent": "IntermarketAITools/1.0"})
     with urllib.request.urlopen(req, timeout=15) as r:
         return json.load(r)
-
 
 def coin_price(coin="BTC"):
     coin = coin.upper().replace("USDT", "").replace("USD", "")
@@ -33,16 +30,13 @@ def coin_price(coin="BTC"):
             "high_24h": float(t["h"][1]), "low_24h": float(t["l"][1]),
             "volume_24h": float(t["v"][1])}
 
-
 def fear_greed():
     d = fetch("https://api.alternative.me/fng/?limit=1")["data"][0]
     return {"value": int(d["value"]), "classification": d["value_classification"]}
 
-
 def market_summary():
     return {"btc": coin_price("BTC"), "eth": coin_price("ETH"),
             "fear_greed": fear_greed()}
-
 
 def best_pair(query):
     data = fetch("https://api.dexscreener.com/latest/dex/search?q=" +
@@ -51,7 +45,6 @@ def best_pair(query):
     if not pairs:
         return None
     return max(pairs, key=lambda p: (p.get("liquidity") or {}).get("usd") or 0)
-
 
 def summarize(p):
     liq = (p.get("liquidity") or {}).get("usd") or 0
@@ -64,7 +57,6 @@ def summarize(p):
             "sells_24h": tx.get("sells"),
             "change_24h_pct": (p.get("priceChange") or {}).get("h24"),
             "pair_url": p.get("url")}
-
 
 def token_verdict(token=""):
     p = best_pair(token)
@@ -80,11 +72,9 @@ def token_verdict(token=""):
     return {**s, "safety_score": score, "verdict": verdict,
             "note": "Liquidity/volume/activity based score, not financial advice."}
 
-
 def pair_info(token=""):
     p = best_pair(token)
     return summarize(p) if p else {"token": token, "error": "No pair found"}
-
 
 def trending_tokens():
     data = fetch("https://api.dexscreener.com/token-boosts/top/v1")
@@ -93,7 +83,6 @@ def trending_tokens():
         out.append({"chain": t.get("chainId"), "token_address": t.get("tokenAddress"),
                     "url": t.get("url")})
     return {"trending": out}
-
 
 CHAINS = {"ethereum": "1", "bsc": "56", "polygon": "137", "arbitrum": "42161",
           "base": "8453", "avalanche": "43114", "optimism": "10", "fantom": "250"}
@@ -154,6 +143,47 @@ def contract_risk(address="", chain="ethereum"):
             "holder_count": info.get("holder_count"),
             "note": "Automated contract security check, not financial advice."}
 
+RPCS = {"ethereum": ("https://ethereum-rpc.publicnode.com", "ETH"),
+        "base": ("https://mainnet.base.org", "ETH"),
+        "bsc": ("https://bsc-dataseed.binance.org", "BNB"),
+        "polygon": ("https://polygon-rpc.com", "POL"),
+        "arbitrum": ("https://arb1.arbitrum.io/rpc", "ETH")}
+
+def wallet_check(address="", chain="base"):
+    chain = str(chain).lower()
+    if chain not in CHAINS or chain not in RPCS:
+        return {"error": f"Unsupported chain {chain}", "supported": sorted(RPCS)}
+    addr = str(address).strip().lower()
+    if len(addr) != 42 or not addr.startswith("0x"):
+        return {"error": "Give a valid EVM wallet address (0x + 40 hex chars)"}
+    data = fetch(f"https://api.gopluslabs.io/api/v1/address_security/{addr}"
+                 f"?chain_id={CHAINS[chain]}")
+    info = data.get("result") or {}
+    labels = {"cybercrime": "Cybercrime", "money_laundering": "Money laundering",
+              "phishing_activities": "Phishing", "sanctioned": "Sanctioned",
+              "mixer": "Mixer use", "darkweb_transactions": "Darkweb transactions",
+              "stealing_attack": "Stealing attack", "blacklist_doubt": "Blacklist doubt",
+              "honeypot_related_address": "Honeypot related",
+              "financial_crime": "Financial crime", "blackmail_activities": "Blackmail"}
+    flags = [v for k, v in labels.items() if str(info.get(k, "")) == "1"]
+    score = max(100 - 25 * len(flags), 0)
+    verdict = "CLEAN" if not flags else "CAUTION" if len(flags) == 1 else "DANGER"
+    rpc, symbol = RPCS[chain]
+    balance = None
+    try:
+        req = urllib.request.Request(rpc, data=json.dumps(
+            {"jsonrpc": "2.0", "id": 1, "method": "eth_getBalance",
+             "params": [addr, "latest"]}).encode(),
+            headers={"Content-Type": "application/json",
+                     "User-Agent": "IntermarketAITools/1.0"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            balance = round(int(json.load(r)["result"], 16) / 1e18, 6)
+    except Exception:
+        pass
+    return {"address": addr, "chain": chain, "verdict": verdict,
+            "safety_score": score, "risk_flags": flags,
+            "native_balance": balance, "native_symbol": symbol,
+            "note": "Automated wallet risk check before sending funds, not financial advice."}
 
 TOOLS = [
     {"name": "coin_price", "description": "Live crypto price with 24h change, high, low and volume. Supports BTC, ETH, SOL, XRP, DOGE, ADA, LINK, LTC.",
@@ -170,6 +200,8 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {}}},
     {"name": "contract_risk", "description": "Smart contract security check for a token: honeypot detection, buy/sell tax, mintable, hidden owner, proxy, open source, holder count, plus a 0-100 risk score and SAFE/CAUTION/DANGER verdict. Chains: ethereum, bsc, polygon, arbitrum, base, avalanche, optimism, fantom. Give the contract address.",
      "inputSchema": {"type": "object", "properties": {"address": {"type": "string"}, "chain": {"type": "string"}}, "required": ["address"]}},
+    {"name": "wallet_check", "description": "Wallet security check before sending funds: phishing, sanctioned, mixer, money laundering, cybercrime and other risk flags, plus 0-100 safety score, CLEAN/CAUTION/DANGER verdict and native balance. Chains: base, ethereum, bsc, polygon, arbitrum. Give the wallet address.",
+     "inputSchema": {"type": "object", "properties": {"address": {"type": "string"}, "chain": {"type": "string"}}, "required": ["address"]}},
 ]
 FUNCS = {"coin_price": lambda a: coin_price(a.get("coin", "BTC")),
          "fear_greed": lambda a: fear_greed(),
@@ -177,8 +209,8 @@ FUNCS = {"coin_price": lambda a: coin_price(a.get("coin", "BTC")),
          "token_verdict": lambda a: token_verdict(a.get("token", "")),
          "pair_info": lambda a: pair_info(a.get("token", "")),
          "trending_tokens": lambda a: trending_tokens(),
-         "contract_risk": lambda a: contract_risk(a.get("address", ""), a.get("chain", "ethereum"))}
-
+         "contract_risk": lambda a: contract_risk(a.get("address", ""), a.get("chain", "ethereum")),
+         "wallet_check": lambda a: wallet_check(a.get("address", ""), a.get("chain", "base"))}
 
 def handle(msg):
     method, mid = msg.get("method"), msg.get("id")
@@ -200,7 +232,6 @@ def handle(msg):
     if mid is not None:
         return {"jsonrpc": "2.0", "id": mid,
                 "error": {"code": -32601, "message": f"Unknown method {method}"}}
-
 
 if __name__ == "__main__":
     for line in sys.stdin:
